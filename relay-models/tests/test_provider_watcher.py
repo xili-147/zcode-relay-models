@@ -111,6 +111,51 @@ class ProviderWatcherTests(unittest.TestCase):
             self.assertEqual(result["failed"], ["gpt"])
             self.assertEqual(self.config_path.read_text(encoding="utf-8"), original)
 
+    def test_openai_responses_provider_refreshes_after_key_and_url_changes(self):
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        rule = config["config"]["providerConfigRules"]["providerRules"][0]
+        rule["config"]["api"]["type"] = "openai-responses"
+        rule["config"]["modelOrder"] = []
+        rule["config"]["personalModelIds"] = []
+        config["config"]["modelConfigRules"]["providerModelRules"] = []
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["response-model"], None, "openai", [])) as discover:
+            result = provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1000)
+            self.assertEqual(result["refreshed"], ["gpt"])
+            discover.assert_called_once_with(
+                "https://relay.example/v1", "secret-key", "openai", 20, False)
+            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+            saved_rule = saved["config"]["providerConfigRules"]["providerRules"][0]
+            self.assertEqual(saved_rule["config"]["modelOrder"], ["response-model"])
+            self.assertEqual(saved_rule["config"]["api"]["type"], "openai-responses")
+            builtin = json.loads(self.builtin_path.read_text(encoding="utf-8"))
+            template = builtin["config"]["providerConfigRules"]["templateRules"][0]
+            self.assertEqual(template["config"]["api"]["type"], "openai-responses")
+            self.assertEqual(template["config"]["builtinModelIds"], ["response-model"])
+
+            for field, value, model in (
+                    ("apiKey", "new-secret", "key-model"),
+                    ("baseUrl", "https://relay-new.example/v1", "url-model")):
+                with self.subTest(changed=field):
+                    saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    conf = saved["config"]["providerConfigRules"]["providerRules"][0]["config"]
+                    section = "access" if field == "apiKey" else "api"
+                    conf[section][field] = value
+                    self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+                    discover.return_value = ("url", [model], None, "openai", [])
+                    result = provider_watcher.refresh_changed_providers(
+                        self.config_path, self.state_path, now=1001)
+                    self.assertEqual(result["refreshed"], ["gpt"])
+                    updated = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    updated_rule = updated["config"]["providerConfigRules"]["providerRules"][0]
+                    self.assertEqual(updated_rule["config"]["modelOrder"], [model])
+                    self.assertEqual(updated_rule["config"]["api"]["type"], "openai-responses")
+
     def test_concurrent_settings_save_is_not_overwritten(self):
         original_sync = provider_watcher.relay_cli.sync_template_config
 

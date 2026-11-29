@@ -73,7 +73,8 @@ def _is_refreshable(rule):
     return (
         conf.get("group") == "standard-personal"
         and access.get("type") == "api-key"
-        and api.get("type") in ("openai-chat-completions", "anthropic-messages")
+        and api.get("type") in (
+            "openai-chat-completions", "openai-responses", "anthropic-messages")
         and bool(relay_cli.normalize_base(api.get("baseUrl", "")))
         and bool(access.get("apiKey"))
         and access.get("apiKey") != "none"
