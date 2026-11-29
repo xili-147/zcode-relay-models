@@ -188,12 +188,17 @@ def sync_template_config(cfg, rule, config_path, models, values, enabled_ids=Non
     parsed = urlsplit(base)
     host = (parsed.hostname or "relay").lower()
     slug = re.sub(r"[^a-z0-9]+", "-", host).strip("-") or "relay"
+    other_template_ids = {
+        entry.get("templateId")
+        for entry in cfg["config"]["providerConfigRules"]["providerRules"]
+        if entry.get("providerId") != pid
+    }
     prev = rule.get("templateId")
-    if prev and prev.startswith("relay-"):
+    if prev and prev.startswith("relay-") and prev not in other_template_ids:
         tid = prev
     else:
         tid = f"relay-{slug}"
-        taken = set()
+        taken = set(other_template_ids)
         for p in builtin_json_paths():
             try:
                 d = load_config(Path(p))
@@ -203,6 +208,11 @@ def sync_template_config(cfg, rule, config_path, models, values, enabled_ids=Non
                 pass
         if tid in taken:
             tid += "-" + hashlib.sha1(pid.encode()).hexdigest()[:8]
+        base_tid = tid
+        suffix = 2
+        while tid in other_template_ids:
+            tid = f"{base_tid}-{suffix}"
+            suffix += 1
 
     written, failed = [], []
     for p in builtin_json_paths():

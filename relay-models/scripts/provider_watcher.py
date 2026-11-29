@@ -85,6 +85,49 @@ def _update_model_rules(cfg, rule, models, reasoning_levels):
     return relay_cli.sync_provider_model_rules(cfg, rule, models, reasoning_levels)
 
 
+def _load_builtin_configs():
+    try:
+        return [relay_cli.load_config(Path(path))
+                for path in relay_cli.builtin_json_paths()]
+    except (OSError, ValueError):
+        return []
+
+
+def _catalog_is_synced(cfg, rule, previous_state, builtin_configs):
+    conf = rule.get("config", {})
+    models = set(conf.get("personalModelIds", []))
+    if not models or len(models) != previous_state.get("modelCount"):
+        return False
+    if set(conf.get("modelOrder", [])) != models:
+        return False
+    model_rules = cfg.get("config", {}).get("modelConfigRules", {}).get("providerModelRules", [])
+    if {entry.get("modelId") for entry in model_rules
+            if entry.get("providerId") == rule["providerId"]} != models:
+        return False
+    template_id = rule.get("templateId")
+    if not template_id or not builtin_configs:
+        return False
+    for builtin in builtin_configs:
+        builtin_conf = builtin.get("config", {})
+        templates = builtin_conf.get("providerConfigRules", {}).get("templateRules", [])
+        template = next((entry for entry in templates
+                         if entry.get("templateId") == template_id), {})
+        template_conf = template.get("config", {})
+        if set(template_conf.get("builtinModelIds", [])) != models:
+            return False
+        template_api = template_conf.get("api", {})
+        api = conf.get("api", {})
+        if (template_api.get("type") != api.get("type")
+                or relay_cli.normalize_base(template_api.get("baseUrl", ""))
+                != relay_cli.normalize_base(api.get("baseUrl", ""))):
+            return False
+        template_models = builtin_conf.get("modelConfigRules", {}).get("templateModelRules", [])
+        if {entry.get("modelId") for entry in template_models
+                if entry.get("templateId") == template_id} != models:
+            return False
+    return True
+
+
 def refresh_changed_providers(config_path=DEFAULT_CONFIG, state_path=None, now=None):
     config_path = Path(config_path)
     state_path = Path(state_path or _state_path())
@@ -97,6 +140,7 @@ def refresh_changed_providers(config_path=DEFAULT_CONFIG, state_path=None, now=N
     except (OSError, ValueError):
         return result
 
+    builtin_configs = None
     rules = initial.get("config", {}).get("providerConfigRules", {}).get("providerRules", [])
     for snapshot in rules:
         if not _is_refreshable(snapshot):
@@ -106,8 +150,11 @@ def refresh_changed_providers(config_path=DEFAULT_CONFIG, state_path=None, now=N
         previous_state = state["providers"].get(provider_id, {})
         if previous_state.get("fingerprint") == fingerprint:
             if previous_state.get("status") == "ok":
-                continue
-            if previous_state.get("retryAt", 0) > now:
+                if builtin_configs is None:
+                    builtin_configs = _load_builtin_configs()
+                if _catalog_is_synced(initial, snapshot, previous_state, builtin_configs):
+                    continue
+            elif previous_state.get("retryAt", 0) > now:
                 continue
 
         conf = snapshot["config"]
@@ -155,6 +202,7 @@ def refresh_changed_providers(config_path=DEFAULT_CONFIG, state_path=None, now=N
         }
         result["refreshed"].append(provider_id)
         _write_state(state_path, state)
+        builtin_configs = None
 
     return result
 

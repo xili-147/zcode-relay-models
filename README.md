@@ -11,6 +11,10 @@
 3. 自动同步面板模板，重启后可在模型设置中直接勾选;
 4. 写入前自动备份 `provider_config.json`,原子替换,绝不写坏。
 
+## v0.4.6:修复重新输入相同 URL/Key 后模型列表消失
+
+后台不再仅凭上次刷新成功就跳过。即使 URL、API Key 和 API 类型相同，只要供应商模型清单、模型规则、模板绑定或运行时模板丢失，也会重新请求 `/models` 并补齐候选，支持反复保存后恢复。旧配置共用模板时会在刷新中拆分绑定，避免不同供应商互相覆盖。正常调整模型开关和排序不会触发请求；刷新失败时保留配置并按原间隔重试。
+
 ## v0.4.5:修复 Responses 供应商模型列表为空
 
 原生菜单选择 `Responses (/responses)` 时，现在与 Chat Completions 一样使用 OpenAI 鉴权请求 `/models`。新建供应商、单独更换 API Key 或 Base URL 都会触发刷新，保留 Responses 调用格式与原模型开关，新候选默认关闭供选择。
@@ -19,7 +23,7 @@
 
 请求模型目录时沿用系统代理；代理连接失败或握手超时后，对同一地址直连重试一次，保留原鉴权与证书校验。HTTP 401/403 等服务端错误不触发直连重试。两种连接都失败时保留原模型列表，后台稍后重试。
 
-刷新依据是供应商 URL、API Key、API 类型的变化，以及 `/models` 返回的目录。目录不等于逐模型调用成功；插件不会自动切换聊天模型。新候选默认关闭，可在模型设置中自行启用。
+刷新依据是供应商 URL、API Key、API 类型的变化，以及模型清单和模板是否完整。候选来自 `/models` 返回的目录；目录不等于逐模型调用成功，插件不会自动切换聊天模型。新候选默认关闭，可在模型设置中自行启用。
 
 ## v0.4.3:register automatic refresh hooks
 
@@ -35,7 +39,7 @@ Fix the ZCode manifest omission for `hooks/hooks.json`; the model watcher now st
 
 - **面板原生勾选**:重启后在"模型设置"点该供应商,像 dsh/ccs 一样看到全部模型;**模板里新出现的模型默认关闭**,手动打开开关即可;
 - **思考强度档位**:通过 `providerSiteRules`(`baseUrlMatch + apiTypeMatch` 双重限定,只命中该站)注入官方同款档位,并自动映射请求参数 —— OpenAI 兼容站注入 `reasoning.effort`,Anthropic 兼容站注入 `thinking.adaptive + output_config.effort`;
-- **幂等可恢复**:每次写入自动备份、`revision` +1 防云端刷新覆盖;App 更新后列表消失就重跑一次 `sync-template`。
+- **幂等可恢复**:每次写入自动备份、`revision` +1 防云端刷新覆盖;App 更新或菜单保存导致列表、模板丢失时，后台自动重新发现并补齐。
 
 ```bash
 python $S sync-template --provider 卡扣ai                # 拉取并做成模板
@@ -63,7 +67,7 @@ python $S sync-template --provider 卡扣ai --reasoning gpt # 自定义档位
 - **思考强度预设**:`gpt`(disabled/low/high/max)、`gemini`(disabled/low/medium/high/xhigh/max)、自定义逗号列表、或不配置
 - **测活**:`test` 子命令用最小补全请求逐个验证模型可用性(能直接报出 key 过期、模型下线)
 - **安全写入**:每次写配置先落 `provider_config.json.bak-relay-<时间戳>` 备份,临时文件 + 原子 `os.replace`
-- **自动刷新**:会话启动后在后台监测供应商配置，仅 URL/API Key 变化时请求模型目录；新模型默认关闭，原有选择保留
+- **自动刷新**:会话启动后在后台监测供应商配置，URL/API Key/API 类型变化或列表、模板丢失时请求模型目录；新模型默认关闭，原有选择保留
 - **纯 Python 标准库**:无第三方依赖,Python 3.8+ 即可
 
 ## 安装

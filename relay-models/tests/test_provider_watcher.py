@@ -78,6 +78,179 @@ class ProviderWatcherTests(unittest.TestCase):
                 self.config_path, self.state_path, now=1001)
             self.assertEqual(discover.call_count, 1)
 
+    def test_reentering_same_credentials_repairs_empty_catalog_repeatedly(self):
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["type"] = "openai-responses"
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["model-a", "model-b"], None, "openai", [])) as discover:
+            provider_watcher.refresh_changed_providers(self.config_path, self.state_path, now=1000)
+            for attempt in range(3):
+                with self.subTest(attempt=attempt):
+                    saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    rule = saved["config"]["providerConfigRules"]["providerRules"][0]
+                    rule["config"]["modelOrder"] = []
+                    rule["config"]["personalModelIds"] = []
+                    rule.pop("templateId", None)
+                    saved["config"]["modelConfigRules"]["providerModelRules"] = []
+                    self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+
+                    result = provider_watcher.refresh_changed_providers(
+                        self.config_path, self.state_path, now=1001 + attempt)
+
+                    self.assertEqual(result["refreshed"], ["gpt"])
+                    self.assertEqual(discover.call_count, attempt + 2)
+                    repaired = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    repaired_rule = repaired["config"]["providerConfigRules"]["providerRules"][0]
+                    self.assertEqual(repaired_rule["config"]["modelOrder"], ["model-a", "model-b"])
+                    self.assertEqual(repaired_rule["config"]["personalModelIds"], ["model-a", "model-b"])
+                    self.assertTrue(repaired_rule.get("templateId"))
+                    self.assertEqual(repaired_rule["config"]["api"]["type"], "openai-responses")
+
+    def test_missing_catalog_parts_and_runtime_templates_trigger_repair(self):
+        damages = ("modelOrder", "personalModelIds", "providerModelRules",
+                   "templateId", "templateRules", "builtinModelIds",
+                   "templateModelRules", "templateApi", "templateUrl")
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["model-a", "model-b"], None, "openai", [])) as discover:
+            provider_watcher.refresh_changed_providers(self.config_path, self.state_path, now=1000)
+            original_config = self.config_path.read_text(encoding="utf-8")
+            original_builtin = self.builtin_path.read_text(encoding="utf-8")
+            for attempt, damage in enumerate(damages):
+                with self.subTest(damage=damage):
+                    saved = json.loads(original_config)
+                    builtin = json.loads(original_builtin)
+                    rule = saved["config"]["providerConfigRules"]["providerRules"][0]
+                    template = builtin["config"]["providerConfigRules"]["templateRules"][0]
+                    if damage in ("modelOrder", "personalModelIds"):
+                        rule["config"][damage] = []
+                    elif damage == "providerModelRules":
+                        saved["config"]["modelConfigRules"][damage] = []
+                    elif damage == "templateId":
+                        rule.pop(damage)
+                    elif damage == "templateRules":
+                        builtin["config"]["providerConfigRules"][damage] = []
+                    elif damage == "builtinModelIds":
+                        template["config"][damage] = []
+                    elif damage == "templateModelRules":
+                        builtin["config"]["modelConfigRules"][damage] = []
+                    elif damage == "templateApi":
+                        template["config"]["api"]["type"] = "anthropic-messages"
+                    else:
+                        template["config"]["api"]["baseUrl"] = "https://wrong.example"
+                    self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+                    self.builtin_path.write_text(json.dumps(builtin), encoding="utf-8")
+
+                    result = provider_watcher.refresh_changed_providers(
+                        self.config_path, self.state_path, now=1001 + attempt)
+
+                    self.assertEqual(result["refreshed"], ["gpt"])
+                    self.assertEqual(discover.call_count, attempt + 2)
+                    provider_watcher.refresh_changed_providers(
+                        self.config_path, self.state_path, now=1001 + attempt)
+                    self.assertEqual(discover.call_count, attempt + 2)
+
+    def test_toggling_models_and_reordering_does_not_refresh_or_overwrite(self):
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["model-a", "model-b"], None, "openai", [])) as discover:
+            provider_watcher.refresh_changed_providers(self.config_path, self.state_path, now=1000)
+            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+            rule = saved["config"]["providerConfigRules"]["providerRules"][0]
+            rule["config"]["modelOrder"].reverse()
+            rule["config"]["personalModelIds"].reverse()
+            models = saved["config"]["modelConfigRules"]["providerModelRules"]
+            for model in models:
+                model["config"]["enabled"] = model["modelId"] == "model-b"
+            self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+            original = self.config_path.read_bytes()
+
+            result = provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1001)
+
+            self.assertEqual(result, {"refreshed": [], "failed": []})
+            self.assertEqual(discover.call_count, 1)
+            self.assertEqual(self.config_path.read_bytes(), original)
+
+    def test_legacy_shared_template_is_split_without_repeated_refresh(self):
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["model-a", "model-b"], None, "openai", [])) as discover:
+            provider_watcher.refresh_changed_providers(self.config_path, self.state_path, now=1000)
+            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+            first = saved["config"]["providerConfigRules"]["providerRules"][0]
+            second = json.loads(json.dumps(first))
+            second["providerId"] = "second"
+            second["config"]["access"]["apiKey"] = "second-secret"
+            second["config"]["api"]["type"] = "openai-responses"
+            second["config"]["modelOrder"] = ["model-c"]
+            second["config"]["personalModelIds"] = ["model-c"]
+            saved["config"]["providerConfigRules"]["providerRules"].append(second)
+            saved["config"]["modelConfigRules"]["providerModelRules"].append({
+                "providerId": "second", "modelId": "model-c", "config": {"enabled": True},
+            })
+            self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+            state = provider_watcher._load_state(self.state_path)
+            state["providers"]["second"] = {
+                "fingerprint": provider_watcher._fingerprint(second),
+                "status": "ok", "modelCount": 1, "retryAt": 0,
+            }
+            provider_watcher._write_state(self.state_path, state)
+            discover.return_value = ("url", ["model-c"], None, "openai", [])
+
+            result = provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1001)
+
+            self.assertEqual(result["refreshed"], ["second"])
+            repaired = json.loads(self.config_path.read_text(encoding="utf-8"))
+            providers = repaired["config"]["providerConfigRules"]["providerRules"]
+            self.assertNotEqual(providers[0]["templateId"], providers[1]["templateId"])
+            self.assertEqual(providers[0]["config"], first["config"])
+            original = self.config_path.read_bytes()
+            for now in (1002, 1003, 1004):
+                result = provider_watcher.refresh_changed_providers(
+                    self.config_path, self.state_path, now=now)
+                self.assertEqual(result, {"refreshed": [], "failed": []})
+            self.assertEqual(discover.call_count, 2)
+            self.assertEqual(self.config_path.read_bytes(), original)
+
+    def test_failed_catalog_repair_preserves_config_and_obeys_retry_interval(self):
+        with patch.object(provider_watcher.relay_cli, "builtin_json_paths",
+                          return_value=[self.builtin_path]), patch.object(
+                provider_watcher.relay_cli, "discover_models",
+                return_value=("url", ["model-a", "model-b"], None, "openai", [])) as discover:
+            provider_watcher.refresh_changed_providers(self.config_path, self.state_path, now=1000)
+            saved = json.loads(self.config_path.read_text(encoding="utf-8"))
+            saved["config"]["providerConfigRules"]["providerRules"][0]["config"]["modelOrder"] = []
+            self.config_path.write_text(json.dumps(saved), encoding="utf-8")
+            original = self.config_path.read_bytes()
+            discover.return_value = ("", [], None, "openai", ["HTTP 503"])
+
+            result = provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1001)
+            self.assertEqual(result["failed"], ["gpt"])
+            self.assertEqual(self.config_path.read_bytes(), original)
+            provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1002)
+            self.assertEqual(discover.call_count, 2)
+
+            discover.return_value = ("url", ["model-a", "model-b"], None, "openai", [])
+            result = provider_watcher.refresh_changed_providers(
+                self.config_path, self.state_path, now=1001 + provider_watcher.RETRY_SECONDS)
+            self.assertEqual(result["refreshed"], ["gpt"])
+            self.assertEqual(discover.call_count, 3)
+            repaired = json.loads(self.config_path.read_text(encoding="utf-8"))
+            enabled = {model["modelId"]: model["config"]["enabled"]
+                       for model in repaired["config"]["modelConfigRules"]["providerModelRules"]}
+            self.assertEqual(enabled, {"model-a": True, "model-b": False})
+
     def test_key_change_triggers_refresh_and_failed_refresh_keeps_config(self):
         answers = [("url", ["model-a"], None, "openai", []),
                    ("url", ["model-b"], None, "openai", []),
