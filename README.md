@@ -11,11 +11,11 @@
 3. 自动同步面板模板，重启后可在模型设置中直接勾选;
 4. 写入前自动备份 `provider_config.json`,原子替换,绝不写坏。
 
-## v0.5.0:自动配置思考强度与输入类型,且不再依赖 Python
+## v0.5.1:自动配置思考强度与输入类型,且不再依赖 Python
 
 - **修复“思考强度不显示”**:旧版只采信远端 `/models` 的显式能力字段,而大多数中转站不返回这些字段,导致档位被清空。现在会先按模型 ID 匹配 ZCode 内置规则库(与内置 ccs/dsh 同一份数据),再叠加远端声明;两者都没有时才不显示档位。
 - **修复面板“图像/视频/音频/PDF”灰掉**:旧版从不写 `inputFormat`,面板默认只有文本。现在按模型能力写入完整 `inputFormat`,截图里的图像/PDF 开关会正常可用。
-- **修复“别人电脑用不了”**:整插件从 Python 改为 Node 内置模块,不再要求系统安装 Python;`SessionStart` hook 通过 `hooks/run-node.cmd` 自动定位 ZCode 自带运行时(注册表 → 常见安装目录 → PATH)。
+- **修复“别人电脑用不了”**:整插件从 Python 改为 Node 内置模块,不再要求系统安装 Python;`SessionStart` hook 通过 `hooks/run-node.cmd` 自动定位 ZCode 自带运行时（钩子声明在 `hooks/session.json`,不会与自动发现的 `hooks/hooks.json` 重复）(注册表 → 常见安装目录 → PATH)。
 - 后台监听器会在旧模板缺少能力字段时自动补齐,老用户升级后无需手动重跑命令。
 ## v0.4.6:修复重新输入相同 URL/Key 后模型列表消失
 

@@ -306,8 +306,8 @@ test('watcher refresh: same credentials but missing capabilities', async () => {
 
 test('manifest, hooks and command do not depend on python', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, '.zcode-plugin', 'plugin.json'), 'utf8'));
-  assert.equal(manifest.hooks, './hooks/hooks.json');
-  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8'));
+  assert.equal(manifest.hooks, './hooks/session.json');
+  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'session.json'), 'utf8'));
   const command = hooks.hooks.SessionStart[0].hooks[0].command;
   assert.match(command, /run-node\.cmd/);
   assert.doesNotMatch(command, /\bpython\b/);
