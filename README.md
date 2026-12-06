@@ -11,6 +11,12 @@
 3. 自动同步面板模板，重启后可在模型设置中直接勾选;
 4. 写入前自动备份 `provider_config.json`,原子替换,绝不写坏。
 
+## v0.5.0:自动配置思考强度与输入类型,且不再依赖 Python
+
+- **修复“思考强度不显示”**:旧版只采信远端 `/models` 的显式能力字段,而大多数中转站不返回这些字段,导致档位被清空。现在会先按模型 ID 匹配 ZCode 内置规则库(与内置 ccs/dsh 同一份数据),再叠加远端声明;两者都没有时才不显示档位。
+- **修复面板“图像/视频/音频/PDF”灰掉**:旧版从不写 `inputFormat`,面板默认只有文本。现在按模型能力写入完整 `inputFormat`,截图里的图像/PDF 开关会正常可用。
+- **修复“别人电脑用不了”**:整插件从 Python 改为 Node 内置模块,不再要求系统安装 Python;`SessionStart` hook 通过 `hooks/run-node.cmd` 自动定位 ZCode 自带运行时(注册表 → 常见安装目录 → PATH)。
+- 后台监听器会在旧模板缺少能力字段时自动补齐,老用户升级后无需手动重跑命令。
 ## v0.4.6:修复重新输入相同 URL/Key 后模型列表消失
 
 后台不再仅凭上次刷新成功就跳过。即使 URL、API Key 和 API 类型相同，只要供应商模型清单、模型规则、模板绑定或运行时模板丢失，也会重新请求 `/models` 并补齐候选，支持反复保存后恢复。旧配置共用模板时会在刷新中拆分绑定，避免不同供应商互相覆盖。正常调整模型开关和排序不会触发请求；刷新失败时保留配置并按原间隔重试。
@@ -42,9 +48,9 @@ Fix the ZCode manifest omission for `hooks/hooks.json`; the model watcher now st
 - **幂等可恢复**:每次写入自动备份、`revision` +1 防云端刷新覆盖;App 更新或菜单保存导致列表、模板丢失时，后台自动重新发现并补齐。
 
 ```bash
-python $S sync-template --provider 卡扣ai                # 拉取并做成模板
-python $S sync-template --provider 卡扣ai --use-config   # 不联网,用已存列表
-python $S sync-template --provider 卡扣ai --reasoning gpt # 自定义档位
+node $S sync-template --provider 卡扣ai                # 拉取并做成模板
+node $S sync-template --provider 卡扣ai --use-config   # 不联网,用已存列表
+node $S sync-template --provider 卡扣ai --reasoning gpt # 自定义档位
 ```
 
 插件在会话启动时运行单实例后台监听器。ZCode 原生供应商菜单保存新供应商，或修改已有供应商的 URL/API Key 后，监听器每轮检查间隔约 2 秒，发现变化后请求 /models 并同步全部候选；刷新耗时取决于网络和前面供应商的请求。旧模型保留原开关，新模型默认关闭供用户选择。更新插件后需完整退出并重新打开 ZCode，再开启一个新会话，使旧版监听器退出并加载新版本。监听器首次运行会刷新已有自定义供应商。
@@ -68,7 +74,7 @@ python $S sync-template --provider 卡扣ai --reasoning gpt # 自定义档位
 - **测活**:`test` 子命令用最小补全请求逐个验证模型可用性(能直接报出 key 过期、模型下线)
 - **安全写入**:每次写配置先落 `provider_config.json.bak-relay-<时间戳>` 备份,临时文件 + 原子 `os.replace`
 - **自动刷新**:会话启动后在后台监测供应商配置，URL/API Key/API 类型变化或列表、模板丢失时请求模型目录；新模型默认关闭，原有选择保留
-- **纯 Python 标准库**:无第三方依赖,Python 3.8+ 即可
+- **零第三方依赖**:Node 内置模块;不需要安装 Python,运行时优先用 ZCode 自带的 Electron/Node
 
 ## 安装
 
@@ -83,7 +89,7 @@ python $S sync-template --provider 卡扣ai --reasoning gpt # 自定义档位
 插件本体是独立脚本,不装插件也能用:
 
 ```bash
-python relay-models/scripts/relay_cli.py --help
+node relay-models/scripts/relay_cli.js --help
 ```
 
 ## 使用
@@ -101,12 +107,12 @@ python relay-models/scripts/relay_cli.py --help
 ```bash
 S=relay-models/scripts/relay_cli.py
 
-python $S providers --json                                   # 现有供应商清单
-python $S models --url https://relay.example.com/v1 --key sk-xxx --json   # 拉模型列表
-python $S add --name 名字 --url https://relay.example.com/v1 --key sk-xxx \
+node $S providers --json                                   # 现有供应商清单
+node $S models --url https://relay.example.com/v1 --key sk-xxx --json   # 拉模型列表
+node $S add --name 名字 --url https://relay.example.com/v1 --key sk-xxx \
   --api-type openai-chat-completions --models "m1,m2" --reasoning gpt     # 新增供应商
-python $S set-models --provider new-provider-8 --models "m1,m2" --prune   # 更新模型
-python $S test --provider new-provider-8 --model m1                        # 单模型测活
+node $S set-models --provider new-provider-8 --models "m1,m2" --prune   # 更新模型
+node $S test --provider new-provider-8 --model m1                        # 单模型测活
 ```
 
 | 子命令 | 作用 |

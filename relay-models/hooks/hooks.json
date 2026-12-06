@@ -2,10 +2,12 @@
   "hooks": {
     "SessionStart": [
       {
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${ZCODE_PLUGIN_ROOT}/scripts/provider_watcher.py\" --start"
+            "command": "\"${ZCODE_PLUGIN_ROOT}/hooks/run-node.cmd\" \"${ZCODE_PLUGIN_ROOT}/scripts/provider_watcher.js\" --start",
+            "timeout": 20
           }
         ]
       }

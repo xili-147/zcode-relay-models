@@ -5,11 +5,11 @@
     {
       "name": "relay-models",
       "source": "./relay-models",
-      "version": "0.4.6",
-      "description": "自动发现中转站模型，并在原生菜单修改 URL 或 API Key 后刷新候选",
+      "version": "0.5.0",
+      "description": "自动发现中转站模型，自动配置思考强度与输入类型，零 Python 依赖",
       "displayName": "Relay Models",
       "displayName_i18n": { "zh-CN": "中转站模型检索" },
-      "description_i18n": { "zh-CN": "监测中转站供应商 URL 与 API Key 变更，自动刷新模型列表并同步面板候选" },
+      "description_i18n": { "zh-CN": "自动发现模型、补齐思考强度与输入类型，并在 URL/API Key 变更后刷新候选；无需安装 Python" },
       "category": "utilities"
     }
   ]

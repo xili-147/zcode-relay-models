@@ -1,0 +1,320 @@
+#!/usr/bin/env node
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const ROOT = path.resolve(__dirname, '..');
+const SCRIPTS = path.join(ROOT, 'scripts');
+const cli = require(path.join(SCRIPTS, 'relay_cli.js'));
+const watcher = require(path.join(SCRIPTS, 'provider_watcher.js'));
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'relay-test-'));
+}
+
+function startServer(handler) {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, base: `http://127.0.0.1:${server.address().port}` });
+    });
+  });
+}
+
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function emptyConfig() {
+  return {
+    schemaVersion: 1,
+    config: {
+      providerOrder: [],
+      providerConfigRules: { providerRules: [] },
+      modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+    },
+  };
+}
+
+function emptyBuiltin() {
+  return {
+    schemaVersion: 1,
+    revision: 0,
+    config: {
+      providerConfigRules: { templateRules: [], providerRules: [] },
+      modelConfigRules: {
+        modelRules: [], modelApiRules: [], providerSiteRules: [],
+        templateModelRules: [], builtinProviderModelRules: [],
+      },
+    },
+  };
+}
+
+async function withBuiltinDir(dir, fn) {
+  const previous = process.env.RELAY_BUILTIN_DIR;
+  process.env.RELAY_BUILTIN_DIR = dir;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.RELAY_BUILTIN_DIR;
+    else process.env.RELAY_BUILTIN_DIR = previous;
+  }
+}
+
+test('parse model list and explicit reasoning levels', () => {
+  const payload = {
+    data: [
+      { id: 'reasoning-a', reasoning_levels: ['low', 'high'] },
+      { id: 'reasoning-b', reasoning_levels: ['low', 'medium', 'high'] },
+      { id: 'plain-c' },
+    ],
+  };
+  const parsed = cli.parseModelCatalog(payload);
+  assert.deepEqual(parsed.ids, ['reasoning-a', 'reasoning-b', 'plain-c']);
+  assert.equal(parsed.levels, null);
+  const common = cli.parseReasoningLevels({
+    data: [
+      { id: 'a', reasoning_levels: ['low', 'high'] },
+      { id: 'b', thinkingLevels: ['low', 'high', 'max'] },
+    ],
+  });
+  assert.deepEqual(common, ['low', 'high']);
+});
+
+test('protocol fallback: Bearer 401 then x-api-key', async () => {
+  const seen = [];
+  const { server, base } = await startServer((req, res) => {
+    seen.push({ auth: req.headers.authorization || '', key: req.headers['x-api-key'] || '' });
+    if (req.headers.authorization) {
+      res.writeHead(401).end('{}');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ data: [{ id: 'claude-x' }] }));
+  });
+  try {
+    const result = await cli.discoverModels(base, 'secret', 'openai-chat-completions', 5, false);
+    assert.deepEqual(result.ids, ['claude-x']);
+    assert.equal(result.protocol, 'anthropic');
+    assert.ok(seen.some((entry) => entry.key === 'secret'));
+  } finally {
+    server.close();
+  }
+});
+
+test('builtin knowledge fills image/pdf/reasoning', () => {
+  const config = cli.effectiveModelConfig('openai-chat-completions', 'gpt-5.6-sol', null);
+  assert.equal(config.properties.inputFormat.supportsImage, true);
+  assert.equal(config.properties.inputFormat.supportsPdf, true);
+  assert.ok(config.optionSpecs.reasoningLevel.values.includes('high'));
+  assert.match(config.optionSpecs.reasoningLevel.map, /reasoning/);
+
+  const claude = cli.effectiveModelConfig('anthropic-messages', 'claude-opus-5', null);
+  assert.equal(claude.properties.inputFormat.supportsImage, true);
+  assert.match(claude.optionSpecs.reasoningLevel.map, /output_config/);
+});
+
+test('unknown model still gets complete inputFormat', () => {
+  const config = cli.effectiveModelConfig('openai-chat-completions', 'totally-unknown-model', null);
+  assert.deepEqual(config.properties.inputFormat, {
+    supportsText: true, supportsImage: false, supportsVideo: false,
+    supportsAudio: false, supportsPdf: false,
+  });
+  assert.deepEqual(config.properties.outputFormat, { supportsText: true });
+  assert.equal(config.optionSpecs, undefined);
+});
+
+test('remote explicit levels override builtin and keep the map', () => {
+  const config = cli.effectiveModelConfig('openai-responses', 'gpt-5.6-luna', ['low', 'max']);
+  assert.deepEqual(config.optionSpecs.reasoningLevel.values, ['low', 'max']);
+  assert.match(config.optionSpecs.reasoningLevel.map, /effort/);
+});
+
+test('template write: models, capabilities, reasoning, site rules', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  writeJson(builtinPath, emptyBuiltin());
+  const cfg = emptyConfig();
+  const rule = {
+    providerId: 'new-provider',
+    providerName: 'Relay',
+    config: {
+      group: 'standard-personal',
+      access: { type: 'api-key', apiKey: 'k' },
+      api: { type: 'openai-chat-completions', baseUrl: 'https://relay.example.com/v1' },
+      modelOrder: [], personalModelIds: [],
+    },
+  };
+  cfg.config.providerConfigRules.providerRules.push(rule);
+  cfg.config.providerOrder.push('new-provider');
+  writeJson(cfgPath, cfg);
+
+  await withBuiltinDir(builtinPath, () => {
+    const models = ['gpt-5.6-sol', 'plain-model-x'];
+    const enabled = cli.syncProviderModelRules(cfg, rule, models, null);
+    assert.deepEqual(enabled, []);
+    const result = cli.syncTemplateConfig(cfg, rule, cfgPath, models, null, enabled);
+    assert.equal(result.failed.length, 0);
+  });
+
+  const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+  const template = builtin.config.providerConfigRules.templateRules
+    .find((entry) => entry.templateId === 'relay-relay-example-com');
+  assert.deepEqual(template.config.builtinModelIds, ['gpt-5.6-sol', 'plain-model-x']);
+  const rules = builtin.config.modelConfigRules.templateModelRules
+    .filter((entry) => entry.templateId === template.templateId);
+  const gpt = rules.find((entry) => entry.modelId === 'gpt-5.6-sol');
+  assert.equal(gpt.config.properties.inputFormat.supportsPdf, true);
+  assert.ok(gpt.config.optionSpecs.reasoningLevel.values.length > 0);
+  const site = builtin.config.modelConfigRules.providerSiteRules
+    .filter((entry) => entry.baseUrlMatch.includes('relay\\.example\\.com'));
+  assert.equal(site.length, 2);
+  assert.equal(site[0].apiTypeMatch, 'openai-chat-completions');
+});
+
+test('repeated sync does not pile up site rules', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  writeJson(builtinPath, emptyBuiltin());
+  const cfg = emptyConfig();
+  const rule = {
+    providerId: 'new-provider',
+    providerName: 'Relay',
+    config: {
+      group: 'standard-personal',
+      access: { type: 'api-key', apiKey: 'k' },
+      api: { type: 'anthropic-messages', baseUrl: 'https://relay.example.com' },
+      modelOrder: ['claude-opus-5'], personalModelIds: ['claude-opus-5'],
+    },
+  };
+  cfg.config.providerConfigRules.providerRules.push(rule);
+  writeJson(cfgPath, cfg);
+
+  await withBuiltinDir(builtinPath, () => {
+    for (let i = 0; i < 3; i += 1) {
+      const models = ['claude-opus-5', 'claude-sonnet-5'];
+      const enabled = cli.syncProviderModelRules(cfg, rule, models, null);
+      cli.syncTemplateConfig(cfg, rule, cfgPath, models, null, enabled);
+    }
+  });
+
+  const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+  assert.equal(builtin.config.modelConfigRules.providerSiteRules.length, 2);
+});
+
+test('watcher: old template without capabilities needs enrichment', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const builtin = emptyBuiltin();
+  builtin.config.providerConfigRules.templateRules.push({
+    templateId: 'relay-old', config: { builtinModelIds: ['gpt-5.6-sol'] },
+  });
+  builtin.config.modelConfigRules.templateModelRules.push({
+    templateId: 'relay-old', modelId: 'gpt-5.6-sol', config: { enabled: true },
+  });
+  writeJson(builtinPath, builtin);
+  await withBuiltinDir(builtinPath, () => {
+    const rule = {
+      providerId: 'p', templateId: 'relay-old',
+      config: { modelOrder: ['gpt-5.6-sol'], personalModelIds: ['gpt-5.6-sol'] },
+    };
+    assert.equal(watcher.needsEnrichment(rule, [{ file: builtinPath, data: builtin }]), true);
+  });
+});
+
+test('watcher: complete capabilities are not refreshed again', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const builtin = emptyBuiltin();
+  builtin.config.providerConfigRules.templateRules.push({
+    templateId: 'relay-new', config: { builtinModelIds: ['gpt-5.6-sol'] },
+  });
+  builtin.config.modelConfigRules.templateModelRules.push({
+    templateId: 'relay-new',
+    modelId: 'gpt-5.6-sol',
+    config: cli.effectiveModelConfig('openai-chat-completions', 'gpt-5.6-sol', null),
+  });
+  writeJson(builtinPath, builtin);
+  await withBuiltinDir(builtinPath, () => {
+    const rule = {
+      providerId: 'p', templateId: 'relay-new',
+      config: { modelOrder: ['gpt-5.6-sol'], personalModelIds: ['gpt-5.6-sol'] },
+    };
+    assert.equal(watcher.needsEnrichment(rule, [{ file: builtinPath, data: builtin }]), false);
+  });
+});
+
+test('watcher refresh: same credentials but missing capabilities', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  const statePath = path.join(dir, 'state.json');
+  let requests = 0;
+  const { server, base } = await startServer((req, res) => {
+    requests += 1;
+    res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ data: [{ id: 'glm-5.3-flash' }] }));
+  });
+  try {
+    const builtin = emptyBuiltin();
+    builtin.config.providerConfigRules.templateRules.push({
+      templateId: 'relay-site', config: { builtinModelIds: ['glm-5.3-flash'] },
+    });
+    builtin.config.modelConfigRules.templateModelRules.push({
+      templateId: 'relay-site', modelId: 'glm-5.3-flash', config: { enabled: true },
+    });
+    writeJson(builtinPath, builtin);
+
+    const cfg = emptyConfig();
+    cfg.config.providerConfigRules.providerRules.push({
+      providerId: 'new-provider', templateId: 'relay-site', providerName: 'Relay',
+      config: {
+        group: 'standard-personal', access: { type: 'api-key', apiKey: 'k' },
+        api: { type: 'openai-chat-completions', baseUrl: base },
+        modelOrder: ['glm-5.3-flash'], personalModelIds: ['glm-5.3-flash'],
+      },
+    });
+    cfg.config.providerOrder.push('new-provider');
+    writeJson(cfgPath, cfg);
+    writeJson(statePath, {
+      providers: {
+        'new-provider': {
+          fingerprint: watcher.fingerprint(cfg.config.providerConfigRules.providerRules[0]),
+          status: 'ok', modelCount: 1, retryAt: 0,
+        },
+      },
+    });
+
+    await withBuiltinDir(builtinPath, () => watcher.refreshChangedProviders(cfgPath, statePath));
+    assert.ok(requests > 0);
+    const written = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+    const entry = written.config.modelConfigRules.templateModelRules
+      .find((row) => row.modelId === 'glm-5.3-flash');
+    assert.equal(entry.config.properties.inputFormat.supportsImage, true);
+    assert.equal(entry.config.properties.inputFormat.supportsPdf, true);
+  } finally {
+    server.close();
+  }
+});
+
+test('manifest, hooks and command do not depend on python', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, '.zcode-plugin', 'plugin.json'), 'utf8'));
+  assert.equal(manifest.hooks, './hooks/hooks.json');
+  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, 'hooks', 'hooks.json'), 'utf8'));
+  const command = hooks.hooks.SessionStart[0].hooks[0].command;
+  assert.match(command, /run-node\.cmd/);
+  assert.doesNotMatch(command, /\bpython\b/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'relay_cli.js')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'provider_watcher.js')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'hooks', 'run-node.cmd')));
+  const doc = fs.readFileSync(path.join(ROOT, 'commands', 'relay.md'), 'utf8');
+  assert.doesNotMatch(doc, /\bpython\b/);
+  assert.match(doc, /relay_cli\.js/);
+});
