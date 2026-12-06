@@ -1,6 +1,6 @@
 {
   "name": "relay-models",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "自动发现中转站模型；自动补齐思考强度与输入类型；无需 Python",
   "author": { "name": "夕立" },
   "commands": "./commands",

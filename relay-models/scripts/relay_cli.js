@@ -18,7 +18,7 @@ const https = require('node:https');
 const crypto = require('node:crypto');
 const {
   DEFAULT_CONFIG, REASONING_PRESETS, fallbackMap,
-  isPlainObject, deepOverlay, normalizeBase, providerNameFromUrl,
+  isPlainObject, deepOverlay, clone, normalizeBase, providerNameFromUrl,
   loadJson, backup, saveJson, builtinJsonPaths, builtinKnowledgePaths,
 } = require('./relay_core');
 
@@ -461,6 +461,17 @@ function templateIdFor(cfg, rule, apiBase) {
   return tid;
 }
 
+function fillMissing(target, source) {
+  if (!isPlainObject(source)) return target || {};
+  const out = isPlainObject(target) ? { ...target } : {};
+  for (const [key, value] of Object.entries(source)) {
+    if (out[key] === undefined) out[key] = clone(value);
+    else if (isPlainObject(value) && isPlainObject(out[key])) out[key] = fillMissing(out[key], value);
+  }
+  return out;
+}
+
+// 刷新只补缺失字段，绝不覆盖用户手调过的能力/档位/开关。
 function syncProviderModelRules(cfg, rule, models, remoteLevels) {
   const pid = rule.providerId;
   const apiType = rule.config.api?.type || 'openai-chat-completions';
@@ -474,22 +485,20 @@ function syncProviderModelRules(cfg, rule, models, remoteLevels) {
   for (const modelId of models) {
     const entry = existing.get(modelId) || { providerId: pid, modelId, config: {} };
     const config = entry.config || (entry.config = {});
-    const wasEnabled = config.enabled !== undefined ? config.enabled : oldOrder.has(modelId);
-    config.enabled = wasEnabled;
+    config.enabled = config.enabled !== undefined ? config.enabled : oldOrder.has(modelId);
     const auto = effectiveModelConfig(apiType, modelId, remoteLevels);
     if (hasConfig(auto)) {
-      config.properties = deepOverlay(config.properties || {}, auto.properties || {});
-      config.optionSpecs = deepOverlay(config.optionSpecs || {}, auto.optionSpecs || {});
+      config.properties = fillMissing(config.properties, auto.properties || {});
+      config.optionSpecs = fillMissing(config.optionSpecs, auto.optionSpecs || {});
     }
-    if (wasEnabled) enabled.push(modelId);
+    if (config.enabled) enabled.push(modelId);
     mc.providerModelRules.push(entry);
   }
   rule.config.modelOrder = [...models];
   rule.config.personalModelIds = [...models];
   return enabled;
 }
-
-function upsertRelayTemplate(builtin, tid, name, apiType, base, models, remoteLevels, enabledIds) {
+function upsertRelayTemplate(builtin, tid, name, apiType, base, models, remoteLevels, enabledIds, seedConfigs) {
   const cfg = builtin.config;
   const templates = cfg.providerConfigRules.templateRules;
   const tpl = {
@@ -507,37 +516,75 @@ function upsertRelayTemplate(builtin, tid, name, apiType, base, models, remoteLe
 
   const mc = cfg.modelConfigRules;
   const enabled = new Set(enabledIds || []);
+  const previous = new Map((mc.templateModelRules || [])
+    .filter((entry) => entry.templateId === tid)
+    .map((entry) => [entry.modelId, entry.config || {}]));
   mc.templateModelRules = (mc.templateModelRules || []).filter((entry) => entry.templateId !== tid);
   for (const modelId of models) {
+    const modelConfig = { ...(previous.get(modelId) || {}) };
+    if (modelConfig.enabled === undefined) modelConfig.enabled = enabled.has(modelId);
+    const seed = seedConfigs && seedConfigs[modelId];
+    if (seed) {
+      modelConfig.properties = fillMissing(seed.properties, modelConfig.properties || {});
+      modelConfig.optionSpecs = fillMissing(seed.optionSpecs, modelConfig.optionSpecs || {});
+    }
     const auto = effectiveModelConfig(apiType, modelId, remoteLevels);
-    const modelConfig = { enabled: enabled.has(modelId) };
     if (hasConfig(auto)) {
-      modelConfig.properties = auto.properties || {};
-      modelConfig.optionSpecs = auto.optionSpecs || {};
+      modelConfig.properties = fillMissing(modelConfig.properties, auto.properties || {});
+      modelConfig.optionSpecs = fillMissing(modelConfig.optionSpecs, auto.optionSpecs || {});
     }
     mc.templateModelRules.push({ templateId: tid, modelId, config: modelConfig });
   }
 
   const siteRules = mc.providerSiteRules || (mc.providerSiteRules = []);
   const baseRegex = escapeRegex(base) + '/?';
-  const ownPattern = (entry) => entry.baseUrlMatch === baseRegex
-    && entry.apiTypeMatch === apiType
-    && /^\^\(\?:/.test(String(entry.modelMatch || ''));
-  for (let index = siteRules.length - 1; index >= 0; index -= 1) {
-    if (ownPattern(siteRules[index])) siteRules.splice(index, 1);
+  const modelsRegex = mergeModelMatch('', models);
+  const sameSite = (entry) => entry.baseUrlMatch === baseRegex && entry.apiTypeMatch === apiType;
+  let own = null;
+  for (const entry of siteRules) {
+    if (sameSite(entry) && String(entry.modelMatch || '').startsWith('^(?:')) {
+      const alternatives = String(entry.modelMatch).slice(4, -2).split('|');
+      if (alternatives.some((alt) => models.includes(alt.replace(/\\(.)/g, '$1')))) {
+        own = entry;
+        break;
+      }
+    }
   }
-  for (const modelId of models) {
-    const auto = effectiveModelConfig(apiType, modelId, remoteLevels);
-    if (!hasConfig(auto)) continue;
-    siteRules.push({
-      modelMatch: mergeModelMatch('', [modelId]),
-      baseUrlMatch: baseRegex,
-      apiTypeMatch: apiType,
-      config: auto,
-    });
+  const modelConfigs = models
+    .map((modelId) => ({ modelId, config: effectiveModelConfig(apiType, modelId, remoteLevels) }))
+    .filter((item) => hasConfig(item.config));
+  if (own) {
+    own.modelMatch = modelsRegex;
+    own.config = own.config || {};
+    for (const item of modelConfigs) {
+      own.config.properties = fillMissing(own.config.properties, item.config.properties || {});
+      own.config.optionSpecs = fillMissing(own.config.optionSpecs, item.config.optionSpecs || {});
+    }
+    if (own.config.properties && !Object.keys(own.config.properties).length) delete own.config.properties;
+    if (own.config.optionSpecs && !Object.keys(own.config.optionSpecs).length) delete own.config.optionSpecs;
+  } else if (modelConfigs.length) {
+    const combined = { properties: {}, optionSpecs: {} };
+    for (const item of modelConfigs) {
+      combined.properties = fillMissing(combined.properties, item.config.properties || {});
+      combined.optionSpecs = fillMissing(combined.optionSpecs, item.config.optionSpecs || {});
+    }
+    if (!Object.keys(combined.properties).length) delete combined.properties;
+    if (!Object.keys(combined.optionSpecs).length) delete combined.optionSpecs;
+    if (combined.properties || combined.optionSpecs) {
+      siteRules.push({
+        modelMatch: modelsRegex,
+        baseUrlMatch: baseRegex,
+        apiTypeMatch: apiType,
+        config: combined,
+      });
+    }
   }
 }
 function syncTemplateConfig(cfg, rule, configPath, models, remoteLevels, enabledIds, expectedHash) {
+  const seedConfigs = {};
+  for (const entry of cfg.config.modelConfigRules.providerModelRules || []) {
+    if (entry.providerId === rule.providerId && entry.config) seedConfigs[entry.modelId] = entry.config;
+  }
   const api = rule.config.api || {};
   const base = normalizeBase(api.baseUrl || '');
   if (!base) throw new Error('该供应商无 baseUrl（内置模板供应商跳过）');
@@ -549,7 +596,7 @@ function syncTemplateConfig(cfg, rule, configPath, models, remoteLevels, enabled
     try {
       const data = loadJson(file);
       upsertRelayTemplate(data, tid, rule.providerName || rule.providerId, apiType, base,
-        models, remoteLevels, enabledIds ?? rule.config.modelOrder);
+        models, remoteLevels, enabledIds ?? rule.config.modelOrder, seedConfigs);
       data.revision = Number(data.revision || 0) + 1;
       const bak = backup(file);
       saveJson(file, data);

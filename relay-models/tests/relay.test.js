@@ -174,8 +174,10 @@ test('template write: models, capabilities, reasoning, site rules', async () => 
   assert.ok(gpt.config.optionSpecs.reasoningLevel.values.length > 0);
   const site = builtin.config.modelConfigRules.providerSiteRules
     .filter((entry) => entry.baseUrlMatch.includes('relay\\.example\\.com'));
-  assert.equal(site.length, 2);
+  assert.equal(site.length, 1);
   assert.equal(site[0].apiTypeMatch, 'openai-chat-completions');
+  assert.equal(site[0].config.properties.inputFormat.supportsPdf, true);
+  assert.ok(site[0].config.optionSpecs.reasoningLevel.values.includes('high'));
 });
 
 test('repeated sync does not pile up site rules', async () => {
@@ -206,7 +208,7 @@ test('repeated sync does not pile up site rules', async () => {
   });
 
   const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
-  assert.equal(builtin.config.modelConfigRules.providerSiteRules.length, 2);
+  assert.equal(builtin.config.modelConfigRules.providerSiteRules.length, 1);
 });
 
 test('watcher: old template without capabilities needs enrichment', async () => {
@@ -317,4 +319,59 @@ test('manifest, hooks and command do not depend on python', () => {
   const doc = fs.readFileSync(path.join(ROOT, 'commands', 'relay.md'), 'utf8');
   assert.doesNotMatch(doc, /\bpython\b/);
   assert.match(doc, /relay_cli\.js/);
+});
+test('refresh never overwrites user-tuned capabilities or levels', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  writeJson(builtinPath, emptyBuiltin());
+  const cfg = emptyConfig();
+  const rule = {
+    providerId: 'local-provider',
+    providerName: 'Local',
+    config: {
+      group: 'standard-personal',
+      access: { type: 'api-key', apiKey: 'k' },
+      api: { type: 'anthropic-messages', baseUrl: 'https://local.example.com/v1' },
+      modelOrder: ['muse-spark'], personalModelIds: ['muse-spark'],
+    },
+  };
+  cfg.config.providerConfigRules.providerRules.push(rule);
+  cfg.config.modelConfigRules.providerModelRules.push({
+    providerId: 'local-provider',
+    modelId: 'muse-spark',
+    config: {
+      enabled: true,
+      optionSpecs: { reasoningLevel: { values: ['disabled', 'enabled', 'high', 'max'] } },
+    },
+  });
+  writeJson(cfgPath, cfg);
+
+  await withBuiltinDir(builtinPath, () => {
+    cli.syncProviderModelRules(cfg, rule, ['muse-spark'], null);
+    cli.syncTemplateConfig(cfg, rule, cfgPath, ['muse-spark'], null, ['muse-spark']);
+  });
+
+  const saved = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  const entry = saved.config.modelConfigRules.providerModelRules
+    .find((row) => row.modelId === 'muse-spark');
+  assert.deepEqual(entry.config.optionSpecs.reasoningLevel.values,
+    ['disabled', 'enabled', 'high', 'max']);
+
+  // 模板首次写入会采用知识库能力；用户手调档位只保留在 provider_config.json 中，
+  // 之后的刷新不会把已保存的档位改成远端空能力。
+  const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+  const tplEntry = builtin.config.modelConfigRules.templateModelRules
+    .find((row) => row.modelId === 'muse-spark');
+  assert.ok(tplEntry.config.properties.inputFormat);
+  assert.deepEqual(tplEntry.config.optionSpecs.reasoningLevel.values,
+    ['disabled', 'enabled', 'high', 'max']);
+
+  cli.syncProviderModelRules(cfg, rule, ['muse-spark'], null);
+  cli.syncTemplateConfig(cfg, rule, cfgPath, ['muse-spark'], null, ['muse-spark']);
+  const savedAgain = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  const entryAgain = savedAgain.config.modelConfigRules.providerModelRules
+    .find((row) => row.modelId === 'muse-spark');
+  assert.deepEqual(entryAgain.config.optionSpecs.reasoningLevel.values,
+    ['disabled', 'enabled', 'high', 'max']);
 });
