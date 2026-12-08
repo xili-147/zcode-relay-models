@@ -425,3 +425,43 @@ test('same base URL in two providers gets isolated templates', async () => {
     }
   }
 });
+test('placeholder ["disabled"] from old watcher is repaired from the knowledge base', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  writeJson(builtinPath, emptyBuiltin());
+  const cfg = emptyConfig();
+  const rule = {
+    providerId: 'apifandai',
+    providerName: 'APIfandai',
+    config: {
+      group: 'standard-personal',
+      access: { type: 'api-key', apiKey: 'k' },
+      api: { type: 'openai-chat-completions', baseUrl: 'https://relay.example.com/v1' },
+      modelOrder: ['glm-5.3', 'kimi-k3.1-pro'], personalModelIds: ['glm-5.3', 'kimi-k3.1-pro'],
+    },
+  };
+  cfg.config.providerConfigRules.providerRules.push(rule);
+  for (const modelId of ['glm-5.3', 'kimi-k3.1-pro']) {
+    cfg.config.modelConfigRules.providerModelRules.push({
+      providerId: 'apifandai',
+      modelId,
+      config: { enabled: true, optionSpecs: { reasoningLevel: { values: ['disabled'] } } },
+    });
+  }
+  writeJson(cfgPath, cfg);
+
+  await withBuiltinDir(builtinPath, () => {
+    const enabled = cli.syncProviderModelRules(cfg, rule, ['glm-5.3', 'kimi-k3.1-pro'], null);
+    cli.syncTemplateConfig(cfg, rule, cfgPath, ['glm-5.3', 'kimi-k3.1-pro'], null, enabled);
+  });
+
+  for (const modelId of ['glm-5.3', 'kimi-k3.1-pro']) {
+    const knowledge = cli.knowledgeFor('openai-chat-completions', modelId);
+    const entry = cfg.config.modelConfigRules.providerModelRules
+      .find((row) => row.modelId === modelId);
+    assert.deepEqual(entry.config.optionSpecs.reasoningLevel.values,
+      knowledge.optionSpecs.reasoningLevel.values);
+    assert.ok(entry.config.optionSpecs.reasoningLevel.map.length > 0);
+  }
+});

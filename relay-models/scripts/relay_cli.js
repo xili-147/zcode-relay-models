@@ -350,6 +350,22 @@ function effectiveModelConfig(apiType, modelId, remoteLevels) {
   return merged;
 }
 
+// 旧版后台在远端不返回能力时会写入 ["disabled"]；只要知识库对该模型有真实档位，
+// 这属于历史污染，应当纠正，而不是当作“用户手调”保留。
+function repairPlaceholderLevels(config, reference) {
+  if (!isPlainObject(config) || !isPlainObject(reference)) return config;
+  const refLevel = reference.optionSpecs?.reasoningLevel;
+  const level = config.optionSpecs?.reasoningLevel;
+  if (!isPlainObject(refLevel) || !isPlainObject(level)) return config;
+  const values = Array.isArray(level.values) ? level.values : [];
+  const refValues = Array.isArray(refLevel.values) ? refLevel.values : [];
+  const placeholder = values.length === 1 && values[0] === 'disabled' && refValues.length > 1;
+  if (!placeholder) return config;
+  const next = clone(config);
+  next.optionSpecs.reasoningLevel = { ...refLevel, values: [...refValues] };
+  return next;
+}
+
 function hasConfig(config) {
   return isPlainObject(config) && (Object.keys(config.properties || {}).length > 0
     || Object.keys(config.optionSpecs || {}).length > 0);
@@ -490,8 +506,9 @@ function syncProviderModelRules(cfg, rule, models, remoteLevels) {
     config.enabled = config.enabled !== undefined ? config.enabled : oldOrder.has(modelId);
     const auto = effectiveModelConfig(apiType, modelId, remoteLevels);
     if (hasConfig(auto)) {
-      config.properties = fillMissing(config.properties, auto.properties || {});
-      config.optionSpecs = fillMissing(config.optionSpecs, auto.optionSpecs || {});
+      const repaired = repairPlaceholderLevels(config, auto);
+      config.properties = fillMissing(repaired.properties, auto.properties || {});
+      config.optionSpecs = fillMissing(repaired.optionSpecs, auto.optionSpecs || {});
     }
     if (config.enabled) enabled.push(modelId);
     mc.providerModelRules.push(entry);
@@ -527,8 +544,9 @@ function upsertRelayTemplate(builtin, tid, name, apiType, base, models, remoteLe
     if (modelConfig.enabled === undefined) modelConfig.enabled = enabled.has(modelId);
     const seed = seedConfigs && seedConfigs[modelId];
     if (seed) {
-      modelConfig.properties = fillMissing(seed.properties, modelConfig.properties || {});
-      modelConfig.optionSpecs = fillMissing(seed.optionSpecs, modelConfig.optionSpecs || {});
+      const seeded = repairPlaceholderLevels(seed, effectiveModelConfig(apiType, modelId, remoteLevels));
+      modelConfig.properties = fillMissing(seeded.properties, modelConfig.properties || {});
+      modelConfig.optionSpecs = fillMissing(seeded.optionSpecs, modelConfig.optionSpecs || {});
     }
     const auto = effectiveModelConfig(apiType, modelId, remoteLevels);
     if (hasConfig(auto)) {
