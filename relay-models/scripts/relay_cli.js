@@ -427,40 +427,42 @@ function splitModels(value) {
   return String(value || '').split(/[,\n]+/).map((item) => item.trim()).filter(Boolean);
 }
 
-function templateIdFor(cfg, rule, apiBase) {
-  let host = 'relay';
-  try {
-    host = new URL(apiBase).hostname.toLowerCase();
-  } catch {
-    host = 'relay';
-  }
-  const slug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'relay';
-  const others = new Set(providerRules(cfg)
-    .filter((entry) => entry.providerId !== rule.providerId)
-    .map((entry) => entry.templateId).filter(Boolean));
-  const prev = rule.templateId;
-  if (prev && prev.startsWith('relay-') && !others.has(prev)) return prev;
-  let tid = `relay-${slug}`;
-  const taken = new Set(others);
-  for (const file of builtinJsonPaths()) {
-    try {
-      for (const tpl of loadJson(file).config.providerConfigRules.templateRules || []) {
-        taken.add(tpl.templateId);
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-  if (taken.has(tid)) tid += '-' + crypto.createHash('sha1').update(rule.providerId).digest('hex').slice(0, 8);
-  const base = tid;
-  let suffix = 2;
-  while (others.has(tid)) {
-    tid = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  return tid;
+function shortHash(value) {
+  return crypto.createHash('sha1').update(String(value)).digest('hex').slice(0, 8);
 }
 
+/**
+ * 模板身份 = 供应商 + API 类型 + Base URL。
+ * 同站不同供应商/不同 key 必须各自独立，否则会互相覆盖模型规则；
+ * 模板名只用于展示，可以相同。
+ */
+function templateIdFor(cfg, rule, apiBase) {
+  const apiType = rule.config.api?.type || 'openai-chat-completions';
+  const identity = [rule.providerId, apiType, normalizeBase(apiBase)].join('\u0000');
+  const prev = rule.templateId;
+  if (prev && prev.startsWith('relay-')) {
+    for (const file of builtinJsonPaths()) {
+      try {
+        const tpl = (loadJson(file).config.providerConfigRules.templateRules || [])
+          .find((entry) => entry.templateId === prev);
+        if (!tpl) continue;
+        const tplBase = normalizeBase(tpl.config?.api?.baseUrl || '');
+        const tplType = tpl.config?.api?.type || 'openai-chat-completions';
+        if (tplBase === normalizeBase(apiBase) && tplType === apiType) return prev;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  let host = 'relay';
+  try {
+    host = new URL(normalizeBase(apiBase)).hostname.toLowerCase();
+  } catch {
+    /* keep default */
+  }
+  const slug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'relay';
+  return `relay-${slug}-${shortHash(identity)}`;
+}
 function fillMissing(target, source) {
   if (!isPlainObject(source)) return target || {};
   const out = isPlainObject(target) ? { ...target } : {};
@@ -580,6 +582,10 @@ function upsertRelayTemplate(builtin, tid, name, apiType, base, models, remoteLe
     }
   }
 }
+function hashFile(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
 function syncTemplateConfig(cfg, rule, configPath, models, remoteLevels, enabledIds, expectedHash) {
   const seedConfigs = {};
   for (const entry of cfg.config.modelConfigRules.providerModelRules || []) {
@@ -608,7 +614,7 @@ function syncTemplateConfig(cfg, rule, configPath, models, remoteLevels, enabled
   if (written.length === 0) throw new Error('未找到可写入的 zcode-builtin.json 模板文件');
   rule.templateId = tid;
   if (expectedHash) {
-    const current = crypto.createHash('sha256').update(fs.readFileSync(configPath)).digest('hex');
+    const current = hashFile(configPath);
     if (current !== expectedHash) throw new Error('provider_config.json changed during model discovery');
   }
   const bak = backup(configPath);
@@ -901,5 +907,5 @@ if (require.main === module) {
 module.exports = {
   parseModelCatalog, parseReasoningLevels, effectiveModelConfig, knowledgeFor,
   normalizeModelConfig, mergeModelMatch, syncProviderModelRules, upsertRelayTemplate,
-  syncTemplateConfig, discoverModels, resolveReasoning, loadJson, splitModels,
+  syncTemplateConfig, hashFile, discoverModels, resolveReasoning, loadJson, splitModels,
 };

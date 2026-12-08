@@ -155,17 +155,20 @@ test('template write: models, capabilities, reasoning, site rules', async () => 
   cfg.config.providerOrder.push('new-provider');
   writeJson(cfgPath, cfg);
 
+  let templateId;
   await withBuiltinDir(builtinPath, () => {
     const models = ['gpt-5.6-sol', 'plain-model-x'];
     const enabled = cli.syncProviderModelRules(cfg, rule, models, null);
     assert.deepEqual(enabled, []);
     const result = cli.syncTemplateConfig(cfg, rule, cfgPath, models, null, enabled);
     assert.equal(result.failed.length, 0);
+    templateId = result.tid;
   });
 
   const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
   const template = builtin.config.providerConfigRules.templateRules
-    .find((entry) => entry.templateId === 'relay-relay-example-com');
+    .find((entry) => entry.templateId === templateId);
+  assert.ok(templateId.startsWith('relay-relay-example-com-'));
   assert.deepEqual(template.config.builtinModelIds, ['gpt-5.6-sol', 'plain-model-x']);
   const rules = builtin.config.modelConfigRules.templateModelRules
     .filter((entry) => entry.templateId === template.templateId);
@@ -289,7 +292,7 @@ test('watcher refresh: same credentials but missing capabilities', async () => {
       providers: {
         'new-provider': {
           fingerprint: watcher.fingerprint(cfg.config.providerConfigRules.providerRules[0]),
-          status: 'ok', modelCount: 1, retryAt: 0,
+          status: 'ok', retryAt: 0,
         },
       },
     });
@@ -298,9 +301,11 @@ test('watcher refresh: same credentials but missing capabilities', async () => {
     assert.ok(requests > 0);
     const written = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
     const entry = written.config.modelConfigRules.templateModelRules
-      .find((row) => row.modelId === 'glm-5.3-flash');
+      .find((row) => row.modelId === 'glm-5.3-flash'
+        && row.config.properties && row.config.optionSpecs);
     assert.equal(entry.config.properties.inputFormat.supportsImage, true);
     assert.equal(entry.config.properties.inputFormat.supportsPdf, true);
+    assert.ok(entry.config.optionSpecs.reasoningLevel.map.length > 0);
   } finally {
     server.close();
   }
@@ -374,4 +379,49 @@ test('refresh never overwrites user-tuned capabilities or levels', async () => {
     .find((row) => row.modelId === 'muse-spark');
   assert.deepEqual(entryAgain.config.optionSpecs.reasoningLevel.values,
     ['disabled', 'enabled', 'high', 'max']);
+});
+test('same base URL in two providers gets isolated templates', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  writeJson(builtinPath, emptyBuiltin());
+  const cfg = emptyConfig();
+  writeJson(cfgPath, cfg);
+  const makeRule = (pid, models) => ({
+    providerId: pid,
+    providerName: pid,
+    config: {
+      group: 'standard-personal',
+      access: { type: 'api-key', apiKey: pid },
+      api: { type: 'openai-chat-completions', baseUrl: 'http://127.0.0.1:4001/v1' },
+      modelOrder: models,
+      personalModelIds: models,
+    },
+  });
+  const first = makeRule('apifandai', ['glm-5.3', 'glm-5.3-flash']);
+  const second = makeRule('muse-proxy', ['muse-spark']);
+  cfg.config.providerConfigRules.providerRules.push(first, second);
+
+  let tids;
+  await withBuiltinDir(builtinPath, () => {
+    tids = [first, second].map((rule) => {
+      const enabled = cli.syncProviderModelRules(cfg, rule, rule.config.modelOrder, null);
+      return cli.syncTemplateConfig(cfg, rule, cfgPath, rule.config.modelOrder, null, enabled).tid;
+    });
+  });
+  assert.notEqual(tids[0], tids[1]);
+
+  const builtin = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+  for (const [index, tid] of tids.entries()) {
+    const rule = [first, second][index];
+    const rows = builtin.config.modelConfigRules.templateModelRules
+      .filter((row) => row.templateId === tid);
+    assert.deepEqual(rows.map((row) => row.modelId).sort(), [...rule.config.modelOrder].sort());
+    for (const row of rows) {
+      assert.ok(row.config.properties.inputFormat);
+      if (row.modelId === 'glm-5.3-flash') {
+        assert.ok(row.config.optionSpecs.reasoningLevel.map.length > 0);
+      }
+    }
+  }
 });

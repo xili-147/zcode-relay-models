@@ -115,7 +115,7 @@ function needsEnrichment(rule, configs) {
 function catalogIsSynced(cfg, rule, state, configs) {
   const conf = rule.config || {};
   const models = new Set(conf.personalModelIds || []);
-  if (!models.size || models.size !== state.modelCount) return false;
+  if (!models.size) return false;
   if (new Set(conf.modelOrder || []).size !== models.size) return false;
   const exact = (cfg.config.modelConfigRules.providerModelRules || [])
     .filter((entry) => entry.providerId === rule.providerId);
@@ -174,7 +174,7 @@ async function refreshChangedProviders(configPath = DEFAULT_CONFIG, stateFile = 
         .find((entry) => entry.providerId === pid);
       if (!rule || !isRefreshable(rule) || fingerprint(rule) !== fp) continue;
       const enabled = relay.syncProviderModelRules(latest, rule, discovery.ids, discovery.levels);
-      const hash = crypto.createHash('sha256').update(latestBytes).digest('hex');
+      const hash = relay.hashFile(configFile);
       const written = relay.syncTemplateConfig(latest, rule, configFile, discovery.ids,
         discovery.levels, enabled, hash);
       if (written.failed && written.failed.length) throw new Error('some runtime templates could not be updated');
