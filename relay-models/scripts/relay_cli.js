@@ -24,64 +24,38 @@ const {
 
 const REASONING_KEYS = ['reasoning_levels', 'reasoningLevels', 'thinking_levels', 'thinkingLevels'];
 
-function requestJson(url, headers, timeout, insecure) {
-  return new Promise((resolve, reject) => {
-    let parsed;
-    try {
-      parsed = new URL(url);
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    const client = parsed.protocol === 'http:' ? http : https;
-    const options = {
-      method: 'GET',
-      headers: { 'User-Agent': 'zcode-relay-cli/0.5', ...headers },
-      timeout,
-    };
-    if (parsed.protocol === 'https:' && insecure) options.rejectUnauthorized = false;
-    const request = client.request(parsed, options, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        if ((response.statusCode || 0) >= 400) {
-          const error = new Error(`HTTP ${response.statusCode}`);
-          error.statusCode = response.statusCode;
-          error.body = body.slice(0, 300);
-          reject(error);
-          return;
-        }
-        try {
-          resolve(JSON.parse(body));
-        } catch {
-          reject(new Error('响应不是 JSON'));
-        }
-      });
-    });
-    request.on('timeout', () => request.destroy(new Error('timeout')));
-    request.on('error', reject);
-    request.end();
-  });
+function proxyAgentFor(parsed) {
+  const proxyUrl = parsed.protocol === 'https:'
+    ? (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy)
+    : (process.env.HTTP_PROXY || process.env.http_proxy);
+  if (!proxyUrl) return null;
+  const noProxy = String(process.env.NO_PROXY || process.env.no_proxy || '')
+    .split(',').map((entry) => entry.trim()).filter(Boolean);
+  for (const entry of noProxy) {
+    const bare = entry.replace(/^\.+/, '');
+    if (entry === '*' || parsed.hostname === bare || parsed.hostname.endsWith(`.${bare}`)) return null;
+  }
+  let proxy;
+  try {
+    proxy = new URL(/^[a-z]+:\/\//i.test(proxyUrl) ? proxyUrl : `http://${proxyUrl}`);
+  } catch {
+    return null;
+  }
+  const Agent = parsed.protocol === 'https:' ? https.Agent : http.Agent;
+  return new Agent({ proxy, keepAlive: true });
 }
 
-function postJson(url, headers, body, timeout, insecure) {
+function httpRequest(options, timeout, payload) {
   return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
-    const client = parsed.protocol === 'http:' ? http : https;
-    const payload = Buffer.from(JSON.stringify(body));
-    const options = {
-      method: 'POST',
-      headers: {
-        'User-Agent': 'zcode-relay-cli/0.5',
-        'Content-Type': 'application/json',
-        'Content-Length': payload.length,
-        ...headers,
-      },
-      timeout,
+    let settled = false;
+    let timer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn(value);
     };
-    if (parsed.protocol === 'https:' && insecure) options.rejectUnauthorized = false;
-    const request = client.request(parsed, options, (response) => {
+    const request = (options.protocol === 'http:' ? http : https).request(options, (response) => {
       const chunks = [];
       response.on('data', (chunk) => chunks.push(chunk));
       response.on('end', () => {
@@ -90,23 +64,67 @@ function postJson(url, headers, body, timeout, insecure) {
           const error = new Error(`HTTP ${response.statusCode}`);
           error.statusCode = response.statusCode;
           error.body = text.slice(0, 300);
-          reject(error);
+          finish(reject, error);
           return;
         }
         try {
-          resolve(JSON.parse(text));
+          finish(resolve, JSON.parse(text));
         } catch {
-          reject(new Error('响应不是 JSON'));
+          finish(reject, new Error('响应不是 JSON'));
         }
       });
+      response.on('error', (error) => finish(reject, error));
     });
-    request.on('timeout', () => request.destroy(new Error('timeout')));
-    request.on('error', reject);
-    request.write(payload);
-    request.end();
+    timer = setTimeout(() => {
+      request.destroy(new Error('timeout'));
+      finish(reject, new Error('timeout'));
+    }, Math.max(1000, Number(timeout) || 20000));
+    request.on('timeout', () => {
+      request.destroy(new Error('timeout'));
+      finish(reject, new Error('timeout'));
+    });
+    request.on('error', (error) => finish(reject, error));
+    request.end(payload || undefined);
   });
 }
 
+function buildOptions(parsed, headers, method, payload, insecure) {
+  const options = {
+    protocol: parsed.protocol,
+    hostname: parsed.hostname,
+    port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+    path: `${parsed.pathname}${parsed.search}`,
+    method,
+    headers: { 'User-Agent': 'zcode-relay-cli/0.6', ...headers },
+  };
+  if (parsed.protocol === 'https:' && insecure) options.rejectUnauthorized = false;
+  if (!payload) {
+    const agent = proxyAgentFor(parsed);
+    if (agent) options.agent = agent;
+  }
+  return options;
+}
+
+function requestJson(url, headers, timeout, insecure) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return httpRequest(buildOptions(parsed, headers, 'GET', null, insecure), timeout, null);
+}
+
+function postJson(url, headers, body, timeout, insecure) {
+  const parsed = new URL(url);
+  const payload = Buffer.from(JSON.stringify(body));
+  const options = buildOptions(parsed, {
+    'Content-Type': 'application/json',
+    'Content-Length': payload.length,
+    ...headers,
+  }, 'POST', payload, insecure);
+  return httpRequest(options, timeout, payload);
+}
 function explicitLevels(item) {
   if (!isPlainObject(item)) return null;
   for (const key of REASONING_KEYS) {
