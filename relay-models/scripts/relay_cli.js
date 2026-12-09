@@ -445,8 +445,12 @@ function repairPlaceholderLevels(config, reference) {
   if (!isPlainObject(refLevel) || !isPlainObject(level)) return config;
   const values = Array.isArray(level.values) ? level.values : [];
   const refValues = Array.isArray(refLevel.values) ? refLevel.values : [];
-  const placeholder = values.length === 1 && values[0] === 'disabled' && refValues.length > 1;
-  if (!placeholder) return config;
+  if (refValues.length <= values.length) return config;
+  const current = new Set(values);
+  const onlyDisabled = values.length === 1 && values[0] === 'disabled';
+  const onOff = values.length === 2 && current.has('disabled') && current.has('enabled');
+  const refHasEffort = refValues.some((value) => !['disabled', 'enabled'].includes(value));
+  if (!onlyDisabled && !(onOff && refHasEffort)) return config;
   const next = clone(config);
   next.optionSpecs.reasoningLevel = { ...refLevel, values: [...refValues] };
   return next;

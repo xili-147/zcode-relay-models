@@ -501,3 +501,38 @@ test('remote on/off levels do not downgrade a known full effort ladder', () => {
   const unknown = cli.effectiveModelConfig('openai-chat-completions', 'some-unknown', ['disabled', 'enabled']);
   assert.deepEqual(unknown.optionSpecs.reasoningLevel.values, ['disabled', 'enabled']);
 });
+test('existing on/off placeholder template rows are upgraded in place', async () => {
+  const dir = tempDir();
+  const builtinPath = path.join(dir, 'zcode-builtin.json');
+  const cfgPath = path.join(dir, 'provider_config.json');
+  const builtin = emptyBuiltin();
+  builtin.config.providerConfigRules.templateRules.push({
+    templateId: 'relay-x', config: { builtinModelIds: ['gpt-6.1-sol'] },
+  });
+  builtin.config.modelConfigRules.templateModelRules.push({
+    templateId: 'relay-x', modelId: 'gpt-6.1-sol',
+    config: { enabled: true, optionSpecs: { reasoningLevel: { values: ['disabled', 'enabled'] } } },
+  });
+  writeJson(builtinPath, builtin);
+  const cfg = emptyConfig();
+  const rule = {
+    providerId: 'p', templateId: 'relay-x', providerName: 'Relay',
+    config: {
+      group: 'standard-personal', access: { type: 'api-key', apiKey: 'k' },
+      api: { type: 'openai-chat-completions', baseUrl: 'https://x.example.com/v1' },
+      modelOrder: ['gpt-6.1-sol'], personalModelIds: ['gpt-6.1-sol'],
+    },
+  };
+  cfg.config.providerConfigRules.providerRules.push(rule);
+  writeJson(cfgPath, cfg);
+
+  await withBuiltinDir(builtinPath, () => {
+    const enabled = cli.syncProviderModelRules(cfg, rule, ['gpt-6.1-sol'], null);
+    cli.syncTemplateConfig(cfg, rule, cfgPath, ['gpt-6.1-sol'], null, enabled);
+  });
+  const written = JSON.parse(fs.readFileSync(builtinPath, 'utf8'));
+  const row = written.config.modelConfigRules.templateModelRules
+    .find((x) => x.templateId === rule.templateId && x.modelId === 'gpt-6.1-sol');
+  assert.deepEqual(row.config.optionSpecs.reasoningLevel.values,
+    ['disabled', 'low', 'medium', 'high', 'xhigh', 'max']);
+});
