@@ -119,14 +119,22 @@ test('builtin knowledge fills image/pdf/reasoning', () => {
   assert.match(claude.optionSpecs.reasoningLevel.map, /output_config/);
 });
 
-test('unknown model still gets complete inputFormat', () => {
+test('unknown model gets complete inputFormat and the generic on/off level with a map', () => {
   const config = cli.effectiveModelConfig('openai-chat-completions', 'totally-unknown-model', null);
   assert.deepEqual(config.properties.inputFormat, {
     supportsText: true, supportsImage: false, supportsVideo: false,
     supportsAudio: false, supportsPdf: false,
   });
   assert.deepEqual(config.properties.outputFormat, { supportsText: true });
-  assert.equal(config.optionSpecs, undefined);
+  assert.deepEqual(config.optionSpecs.reasoningLevel.values, ['disabled', 'enabled']);
+  assert.match(config.optionSpecs.reasoningLevel.map, /reasoning_effort/);
+});
+
+test('specific model rules win over the generic fallback', () => {
+  const config = cli.effectiveModelConfig('openai-chat-completions', 'gpt-5.6-sol', null);
+  assert.ok(config.optionSpecs.reasoningLevel.values.includes('xhigh'));
+  assert.ok(!(config.optionSpecs.reasoningLevel.values.length === 2
+    && config.optionSpecs.reasoningLevel.values.includes('enabled')));
 });
 
 test('remote explicit levels override builtin and keep the map', () => {

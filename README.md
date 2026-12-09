@@ -16,7 +16,11 @@
 本版修复：旧版后台在远端不返回能力时会写入 `["disabled"]`，面板里就只剩一个 `disabled`。现在如果 ZCode 知识库对该模型有真实档位，这类占位值会被自动纠正，并补上推理参数映射；用户自己加的其它档位仍然保留。
 本版修复：ZCode 4.2.0 自带的 Node 26 增加了 `http.setGlobalProxyFromEnv` 全局代理钩子，旧请求写法里的 `timeout` 不生效，`/models` 全部表现为超时。现在改为显式使用 `http/https.request` + 自建计时器，并按 `HTTP(S)_PROXY` / `NO_PROXY` 创建代理 Agent；本机地址走 `NO_PROXY` 直连。
 本版修复：Anthropic 兼容站（如 `api.daseinai.xyz`）的 `/models` 不一定认 `x-api-key`，现在遇到 401/403/404 会用 `Authorization: Bearer` 再试一次，避免明明有模型却拉不到。
-## v0.5.6:Anthropic 协议补 Bearer 回退
+本版修复：ZCode 4.2.0 的知识库里，`minimax`、`mimo`、`gpt-6.x` 等模型只给了 `disabled/enabled` 档位且没有 `map`，面板里就只剩两个开关、选了也不生效。现在：
+- 有具体模型规则时用它的档位，没写档位时才叠加通用 `.*` 兜底；
+- 档位缺 `map` 时自动补 ZCode 的全局 API 映射（OpenAI `reasoning_effort`、Anthropic `thinking`/`output_config`、Responses `reasoning.effort`）；
+- 后台监听也会为缺少映射的模板自动补写。
+## v0.5.7:所有模型都自动带推理档位与映射
 
 - **修复“思考强度不显示”**:旧版只采信远端 `/models` 的显式能力字段,而大多数中转站不返回这些字段,导致档位被清空。现在会先按模型 ID 匹配 ZCode 内置规则库(与内置 ccs/dsh 同一份数据),再叠加远端声明;两者都没有时才不显示档位。
 - **修复面板“图像/视频/音频/PDF”灰掉**:旧版从不写 `inputFormat`,面板默认只有文本。现在按模型能力写入完整 `inputFormat`,截图里的图像/PDF 开关会正常可用。

@@ -251,9 +251,16 @@ function matchRule(pattern, value) {
   }
 }
 
+function isGenericPattern(pattern) {
+  const value = String(pattern || '').trim();
+  return value === '' || value === '.*' || value === '^.*$' || value === '(?:.*)' || value === '^.*';
+}
+
 function loadLibrary() {
-  if (libraryCache.has('rules')) return libraryCache.get('rules');
-  const rules = [];
+  if (libraryCache.has('library-v3')) return libraryCache.get('library-v3');
+  const specific = [];
+  const generic = [];
+  const apiMaps = new Map();
   for (const file of builtinKnowledgePaths()) {
     let data;
     try {
@@ -266,24 +273,50 @@ function loadLibrary() {
     for (const name of ['modelRules', 'modelApiRules']) {
       for (const rule of mc[name] || []) {
         if (!isPlainObject(rule) || !rule.modelMatch) continue;
-        // 通用兜底规则（.* / 空）只是占位：档位映射为空，套到任意中转站模型上
-        // 会显示一个点了没反应的“关/开”开关，所以这里不采信。
-        if (isGenericPattern(rule.modelMatch)) continue;
-        rules.push({
+        const entry = {
           modelMatch: rule.modelMatch,
           apiTypeMatch: rule.apiTypeMatch,
           config: rule.config || {},
-        });
+        };
+        if (isGenericPattern(rule.modelMatch)) generic.push(entry);
+        else specific.push(entry);
       }
     }
+    for (const rule of mc.modelApiRules || []) {
+      const option = rule?.config?.optionSpecs?.reasoningLevel;
+      if (!isPlainObject(option) || !option.map || !rule.apiTypeMatch) continue;
+      if (!apiMaps.has(rule.apiTypeMatch)) apiMaps.set(rule.apiTypeMatch, option.map);
+    }
   }
-  libraryCache.set('rules', rules);
-  return rules;
+  const result = { specific, generic, apiMaps };
+  libraryCache.set('library-v3', result);
+  return result;
 }
 
-function isGenericPattern(pattern) {
-  const value = String(pattern || '').trim();
-  return value === '' || value === '.*' || value === '^.*$' || value === '(?:.*)' || value === '^.*';
+function knowledgeFor(apiType, modelId) {
+  const lib = loadLibrary();
+  let merged = {};
+  let specificHits = 0;
+  for (const rule of lib.specific) {
+    if (rule.apiTypeMatch && rule.apiTypeMatch !== apiType) continue;
+    if (!matchRule(rule.modelMatch, modelId)) continue;
+    specificHits += 1;
+    merged = deepOverlay(merged, extractConfig(rule.config));
+  }
+  if (specificHits === 0 || !merged.optionSpecs?.reasoningLevel) {
+    for (const rule of lib.generic) {
+      if (rule.apiTypeMatch && rule.apiTypeMatch !== apiType) continue;
+      if (!matchRule(rule.modelMatch, modelId)) continue;
+      merged = deepOverlay(merged, extractConfig(rule.config));
+    }
+  }
+  merged = normalizeModelConfig(merged, apiType);
+  const level = merged.optionSpecs?.reasoningLevel;
+  if (level && !level.map) {
+    const map = lib.apiMaps.get(apiType);
+    if (map) merged.optionSpecs.reasoningLevel = { ...level, map };
+  }
+  return merged;
 }
 
 function extractConfig(source) {
@@ -309,17 +342,6 @@ function extractConfig(source) {
   }
   return out;
 }
-
-function knowledgeFor(apiType, modelId) {
-  let merged = {};
-  for (const rule of loadLibrary()) {
-    if (rule.apiTypeMatch && rule.apiTypeMatch !== apiType) continue;
-    if (!matchRule(rule.modelMatch, modelId)) continue;
-    merged = deepOverlay(merged, extractConfig(rule.config));
-  }
-  return normalizeModelConfig(merged, apiType);
-}
-
 // ZCode 的模型配置是 strict schema：inputFormat 必须给全 5 个布尔值，
 // outputFormat 至少要有 supportsText，否则面板会报“模型配置不完整”。
 function normalizeModelConfig(config, apiType) {

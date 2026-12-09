@@ -92,6 +92,14 @@ function modelHasKnownReasoning(modelId) {
   return false;
 }
 
+function hasLevelWithoutMap(modelId) {
+  for (const apiType of ['openai-chat-completions', 'openai-responses', 'anthropic-messages']) {
+    const level = relay.knowledgeFor(apiType, modelId).optionSpecs?.reasoningLevel;
+    if (level && level.values?.length && !level.map) return true;
+  }
+  return false;
+}
+
 // 旧版本只写 enabled，没有能力字段；这种条目视为“待补齐”。
 function needsEnrichment(rule, configs) {
   const tid = rule.templateId;
@@ -107,6 +115,8 @@ function needsEnrichment(rule, configs) {
       if (!config) return true;
       if (!config.properties?.inputFormat) return true;
       if (!config.optionSpecs?.reasoningLevel?.values && modelHasKnownReasoning(modelId)) return true;
+      if (config.optionSpecs?.reasoningLevel?.values?.length && !config.optionSpecs.reasoningLevel.map
+          && hasLevelWithoutMap(modelId)) return true;
     }
   }
   return false;
