@@ -316,7 +316,32 @@ function knowledgeFor(apiType, modelId) {
     const map = lib.apiMaps.get(apiType);
     if (map) merged.optionSpecs.reasoningLevel = { ...level, map };
   }
+  upgradeOnOffLevel(merged, apiType, modelId);
   return merged;
+}
+
+const FULL_EFFORT_MODEL = /(?:^|[/\\_.-])(?:gpt|codex)[-_ .]?\d+(?:\.\d+)?(?![\d])|(?:^|[/\\_.-])(?:glm|kimi|k3|deepseek|qwen)[-_ .]?\d+(?:\.\d+)?/i;
+
+/**
+ * 知识库里新一代模型常只被写成 disabled/enabled；但接口实测支持完整的
+ * reasoning_effort。对这类模型补全档位，避免面板只显示两个开关。
+ */
+function upgradeOnOffLevel(config, apiType, modelId) {
+  const level = config.optionSpecs?.reasoningLevel;
+  if (!isPlainObject(level) || !Array.isArray(level.values) || !level.map) return;
+  const set = new Set(level.values);
+  const onOff = set.size === 2 && set.has('disabled') && set.has('enabled');
+  if (!onOff) return;
+  if (/image|audio|realtime|embedding/i.test(modelId)) return;
+  if (!FULL_EFFORT_MODEL.test(modelId)) return;
+  const map = fallbackMap(apiType);
+  if (!map) return;
+  const rest = level.values.filter((value) => value !== 'enabled' && value !== 'disabled');
+  if (rest.length) return;
+  config.optionSpecs.reasoningLevel = {
+    values: ['disabled', 'low', 'medium', 'high', 'xhigh', 'max'],
+    map,
+  };
 }
 
 function extractConfig(source) {

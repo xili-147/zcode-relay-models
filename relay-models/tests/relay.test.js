@@ -473,3 +473,22 @@ test('placeholder ["disabled"] from old watcher is repaired from the knowledge b
     assert.ok(entry.config.optionSpecs.reasoningLevel.map.length > 0);
   }
 });
+test('new-generation models only marked on/off get the full effort ladder', () => {
+  for (const modelId of ['gpt-6.1-sol', 'gpt-6-sol']) {
+    const config = cli.effectiveModelConfig('openai-chat-completions', modelId, null);
+    const level = config.optionSpecs?.reasoningLevel;
+    assert.ok(level, modelId + ' has levels');
+    assert.deepEqual(level.values, ['disabled', 'low', 'medium', 'high', 'xhigh', 'max'], modelId);
+    assert.match(level.map, /reasoning_effort|reasoning/, modelId);
+  }
+  // 知识库已有具体档位的模型保持原样（不扩成 disabled、不丢自己的档位）
+  const kimi = cli.effectiveModelConfig('openai-chat-completions', 'kimi-k3.1-pro', null);
+  assert.deepEqual(kimi.optionSpecs.reasoningLevel.values, ['low', 'high', 'max']);
+  assert.match(kimi.optionSpecs.reasoningLevel.map, /reasoning/);
+  // 已有具体档位的模型保持知识库给的档位
+  const astra = cli.effectiveModelConfig('openai-chat-completions', 'gpt-6-astra', null);
+  assert.deepEqual(astra.optionSpecs.reasoningLevel.values, ['low', 'medium', 'high', 'xhigh', 'max']);
+  // 图像模型保持 on/off，不硬塞 reasoning_effort
+  const image = cli.effectiveModelConfig('openai-chat-completions', 'gpt-image-2', null);
+  assert.deepEqual(image.optionSpecs.reasoningLevel.values, ['disabled', 'enabled']);
+});
