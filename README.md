@@ -21,7 +21,8 @@
 - 档位缺 `map` 时自动补 ZCode 的全局 API 映射（OpenAI `reasoning_effort`、Anthropic `thinking`/`output_config`、Responses `reasoning.effort`）；
 - 后台监听也会为缺少映射的模板自动补写。
 本版修复：知识库对新一代模型（`gpt-6.x` 等）只写 `disabled/enabled`，面板就只剩两个开关。实测这些模型接口支持 `reasoning_effort` 全档，现在插件会把“只有开/关”的这类模型自动扩为 `disabled/low/medium/high/xhigh/max`；已有具体档位的模型（如 `gpt-6-astra`、`kimi-k3.1-pro`）保持原档位，图像/音频模型保持开/关。
-## v0.5.8:新模型自动给完整思考档位
+本版修复：中转站 `/models` 常把 `reasoning_levels` 写成 `disabled/enabled`，旧逻辑会用它覆盖插件已补好的全档。现在如果远端只给开/关、而知识库已给出具体 effort 档位，则保留具体档位；远端给出低/中/高等具体档位时仍以远端为准。
+## v0.5.9:远端开/关不再压掉全档
 
 - **修复“思考强度不显示”**:旧版只采信远端 `/models` 的显式能力字段,而大多数中转站不返回这些字段,导致档位被清空。现在会先按模型 ID 匹配 ZCode 内置规则库(与内置 ccs/dsh 同一份数据),再叠加远端声明;两者都没有时才不显示档位。
 - **修复面板“图像/视频/音频/PDF”灰掉**:旧版从不写 `inputFormat`,面板默认只有文本。现在按模型能力写入完整 `inputFormat`,截图里的图像/PDF 开关会正常可用。

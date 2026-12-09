@@ -492,3 +492,12 @@ test('new-generation models only marked on/off get the full effort ladder', () =
   const image = cli.effectiveModelConfig('openai-chat-completions', 'gpt-image-2', null);
   assert.deepEqual(image.optionSpecs.reasoningLevel.values, ['disabled', 'enabled']);
 });
+test('remote on/off levels do not downgrade a known full effort ladder', () => {
+  const full = cli.effectiveModelConfig('openai-chat-completions', 'gpt-6.1-sol', ['disabled', 'enabled']);
+  assert.deepEqual(full.optionSpecs.reasoningLevel.values,
+    ['disabled', 'low', 'medium', 'high', 'xhigh', 'max']);
+  const normal = cli.effectiveModelConfig('openai-chat-completions', 'gpt-6.1-sol', ['low', 'max']);
+  assert.deepEqual(normal.optionSpecs.reasoningLevel.values, ['low', 'max']);
+  const unknown = cli.effectiveModelConfig('openai-chat-completions', 'some-unknown', ['disabled', 'enabled']);
+  assert.deepEqual(unknown.optionSpecs.reasoningLevel.values, ['disabled', 'enabled']);
+});

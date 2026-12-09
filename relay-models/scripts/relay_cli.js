@@ -418,13 +418,20 @@ function effectiveModelConfig(apiType, modelId, remoteLevels) {
   const merged = knowledgeFor(apiType, modelId);
   if (remoteLevels && remoteLevels.length) {
     const current = merged.optionSpecs?.reasoningLevel || {};
-    merged.optionSpecs = {
-      ...(merged.optionSpecs || {}),
-      reasoningLevel: {
-        values: [...remoteLevels],
-        map: current.map || fallbackMap(apiType),
-      },
-    };
+    const remoteSet = new Set(remoteLevels.map(String));
+    const remoteOnOff = remoteSet.size === 2 && remoteSet.has('disabled') && remoteSet.has('enabled');
+    const currentHasEffort = (current.values || []).some(
+      (value) => !['disabled', 'enabled'].includes(value));
+    // 远端只给开/关、但知识库已经知道具体 effort 档位时，保留具体档位。
+    if (!(remoteOnOff && currentHasEffort)) {
+      merged.optionSpecs = {
+        ...(merged.optionSpecs || {}),
+        reasoningLevel: {
+          values: [...remoteLevels],
+          map: current.map || fallbackMap(apiType),
+        },
+      };
+    }
   }
   return merged;
 }
