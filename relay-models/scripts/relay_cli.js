@@ -195,9 +195,13 @@ function modelCandidates(base) {
   return [...new Set(list)];
 }
 
+function anthropicHeaders(key) {
+  return { 'x-api-key': key || '', 'anthropic-version': '2023-06-01', Accept: 'application/json' };
+}
+
 async function fetchModelsDetail(base, key, protocol, timeout, insecure) {
   const headers = protocol === 'anthropic'
-    ? { 'x-api-key': key || '', 'anthropic-version': '2023-06-01', Accept: 'application/json' }
+    ? anthropicHeaders(key)
     : { Authorization: 'Bearer ' + (key || ''), Accept: 'application/json' };
   const errors = [];
   for (const url of modelCandidates(normalizeBase(base))) {
@@ -208,6 +212,16 @@ async function fetchModelsDetail(base, key, protocol, timeout, insecure) {
       errors.push(`${url}: 200 但无模型条目`);
     } catch (error) {
       errors.push(`${url}: ${error.statusCode ? 'HTTP ' + error.statusCode : error.message}`);
+      // Anthropic 协议下 /models 可能只认 x-api-key 或走别的路由：补一次 Bearer 尝试。
+      if (protocol === 'anthropic' && (error.statusCode === 401 || error.statusCode === 403 || error.statusCode === 404)) {
+        try {
+          const payload = await requestJson(url, { Authorization: 'Bearer ' + (key || ''), Accept: 'application/json' }, timeout, insecure);
+          const { ids, levels } = parseModelCatalog(payload);
+          if (ids.length) return { endpoint: url, ids, levels, errors: [] };
+        } catch (retryError) {
+          errors.push(`${url}: Bearer ${retryError.statusCode ? 'HTTP ' + retryError.statusCode : retryError.message}`);
+        }
+      }
     }
   }
   return { endpoint: null, ids: [], levels: null, errors };
